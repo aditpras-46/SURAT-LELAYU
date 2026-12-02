@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { Download, Plus, Trash2, Printer, FileText, User, Calendar, MapPin, Info, Edit3, Eye, RotateCcw, Check, Bold, Italic, Underline, RefreshCw } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import jsPDF from 'jspdf';
@@ -213,17 +213,6 @@ export default function App() {
     }
   }, []);
 
-  // Sinkronkan lembar pratinjau ketika beralih tab atau data form berubah (jika belum ada editan manual)
-  useEffect(() => {
-    if (activeTab === 'preview' && previewRef.current) {
-      if (hasManualEdits && manualHtmlRef.current) {
-        previewRef.current.innerHTML = manualHtmlRef.current;
-      } else {
-        previewRef.current.innerHTML = generateLelayuHtml(data);
-      }
-    }
-  }, [activeTab, data, hasManualEdits]);
-
   // Simpan otomatis ke localStorage setiap kali ada perubahan data form
   useEffect(() => {
     try {
@@ -338,60 +327,62 @@ export default function App() {
     const wasInEdit = activeTab === 'edit';
     if (wasInEdit) setActiveTab('preview');
 
-    setTimeout(async () => {
-      if (!previewRef.current) {
-        setIsGenerating(false);
+    try {
+      let element = previewRef.current;
+      for (let i = 0; i < 60 && (!element || !element.innerHTML.trim()); i++) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        element = previewRef.current;
+      }
+
+      if (!element) {
         return;
       }
 
-      if (wasInEdit && !previewRef.current.innerHTML) {
-        previewRef.current.innerHTML = (hasManualEdits && manualHtmlRef.current) ? manualHtmlRef.current : generateLelayuHtml(data);
+      if (wasInEdit) {
+        await new Promise((resolve) => setTimeout(resolve, 180));
       }
 
-      try {
-        const element = previewRef.current;
-        const canvas = await html2canvas(element, {
-          scale: 2,
-          useCORS: true,
-          logging: false,
-          scrollY: 0,
-          scrollX: 0,
-        });
+      const canvas = await html2canvas(element, {
+        scale: 2,
+        useCORS: true,
+        logging: false,
+        scrollY: 0,
+        scrollX: 0,
+      });
 
-        const imgData = canvas.toDataURL('image/png');
-        
-        // Ukuran standar kertas F4 / Folio (Indonesia): 215 mm x 330 mm
-        const pdf = new jsPDF({
-          orientation: 'portrait',
-          unit: 'mm',
-          format: [215, 330],
-        });
+      const imgData = canvas.toDataURL('image/png');
 
-        const pageWidth = pdf.internal.pageSize.getWidth();
-        const pageHeight = pdf.internal.pageSize.getHeight();
+      // Ukuran standar kertas F4 / Folio (Indonesia): 215 mm x 330 mm
+      const pdf = new jsPDF({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: [215, 330],
+      });
 
-        const imgProps = pdf.getImageProperties(imgData);
-        const imgWidth = imgProps.width;
-        const imgHeight = imgProps.height;
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      const pageHeight = pdf.internal.pageSize.getHeight();
 
-        // Hitung skala agar pas sempurna di 1 lembar F4 tanpa terpotong
-        const ratio = Math.min(pageWidth / imgWidth, pageHeight / imgHeight);
-        const renderWidth = imgWidth * ratio;
-        const renderHeight = imgHeight * ratio;
+      const imgProps = pdf.getImageProperties(imgData);
+      const imgWidth = imgProps.width;
+      const imgHeight = imgProps.height;
 
-        // Posisikan presisi di tengah
-        const xOffset = (pageWidth - renderWidth) / 2;
-        const yOffset = 0;
+      // Hitung skala agar pas sempurna di 1 lembar F4 tanpa terpotong
+      const ratio = Math.min(pageWidth / imgWidth, pageHeight / imgHeight);
+      const renderWidth = imgWidth * ratio;
+      const renderHeight = imgHeight * ratio;
 
-        pdf.addImage(imgData, 'PNG', xOffset, yOffset, renderWidth, renderHeight);
-        pdf.save(`Lelayu_${data.name ? data.name.replace(/\s+/g, '_') : 'Tanpa_Nama'}_F4.pdf`);
-      } catch (error) {
-        console.error('Error generating PDF:', error);
-      } finally {
-        setIsGenerating(false);
-        if (wasInEdit) setActiveTab('edit');
-      }
-    }, 150);
+      // Posisikan presisi di tengah
+      const xOffset = (pageWidth - renderWidth) / 2;
+      const yOffset = 0;
+
+      pdf.addImage(imgData, 'PNG', xOffset, yOffset, renderWidth, renderHeight);
+      pdf.save(`Lelayu_${data.name ? data.name.replace(/\s+/g, '_') : 'Tanpa_Nama'}_F4.pdf`);
+    } catch (error) {
+      console.error('Error generating PDF:', error);
+    } finally {
+      setIsGenerating(false);
+      if (wasInEdit) setActiveTab('edit');
+    }
   };
 
   return (
@@ -487,6 +478,7 @@ export default function App() {
               initial={{ opacity: 0, x: -10 }}
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: 10 }}
+              transition={{ duration: 0.12 }}
               className="space-y-6"
             >
               {/* Form Sections */}
@@ -782,6 +774,7 @@ export default function App() {
               initial={{ opacity: 0, x: 10 }}
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: -10 }}
+              transition={{ duration: 0.12 }}
               className="flex flex-col items-center"
             >
               {/* Preview Action Bar / Toolbar */}
@@ -846,22 +839,12 @@ export default function App() {
 
               {/* F4 (Folio) Paper Container */}
               <div className="bg-stone-200 p-4 sm:p-8 rounded-lg shadow-inner overflow-auto max-w-full">
-                <div
-                  ref={previewRef}
-                  contentEditable
-                  suppressContentEditableWarning
+                <PreviewPaper
+                  previewRef={previewRef}
+                  data={data}
+                  hasManualEdits={hasManualEdits}
+                  manualHtmlRef={manualHtmlRef}
                   onInput={handlePreviewInput}
-                  className="bg-white shadow-2xl mx-auto focus:outline-none cursor-text select-text"
-                  style={{
-                    width: '215mm',
-                    minHeight: '330mm',
-                    padding: '12mm 15mm',
-                    boxSizing: 'border-box',
-                    fontFamily: '"Times New Roman", Times, serif',
-                    color: '#000',
-                    lineHeight: data.mourners.length > 15 ? '1.25' : data.mourners.length > 8 ? '1.35' : '1.4',
-                    fontSize: data.mourners.length > 20 ? '0.8rem' : data.mourners.length > 15 ? '0.88rem' : data.mourners.length > 8 ? '0.95rem' : '1.02rem',
-                  }}
                 />
               </div>
             </motion.div>
@@ -869,6 +852,54 @@ export default function App() {
         </AnimatePresence>
       </main>
     </div>
+  );
+}
+
+interface PreviewPaperProps {
+  previewRef: React.RefObject<HTMLDivElement | null>;
+  data: LelayuData;
+  hasManualEdits: boolean;
+  manualHtmlRef: React.MutableRefObject<string | null>;
+  onInput: () => void;
+}
+
+function PreviewPaper({
+  previewRef,
+  data,
+  hasManualEdits,
+  manualHtmlRef,
+  onInput,
+}: PreviewPaperProps) {
+  useLayoutEffect(() => {
+    const el = previewRef.current;
+    if (!el) return;
+    if (hasManualEdits && manualHtmlRef.current !== null) {
+      if (el.innerHTML !== manualHtmlRef.current) {
+        el.innerHTML = manualHtmlRef.current;
+      }
+    } else {
+      el.innerHTML = generateLelayuHtml(data);
+    }
+  }, [previewRef, data, hasManualEdits, manualHtmlRef]);
+
+  return (
+    <div
+      ref={previewRef}
+      contentEditable
+      suppressContentEditableWarning
+      onInput={onInput}
+      className="bg-white shadow-2xl mx-auto focus:outline-none cursor-text select-text"
+      style={{
+        width: '215mm',
+        minHeight: '330mm',
+        padding: '12mm 15mm',
+        boxSizing: 'border-box',
+        fontFamily: '"Times New Roman", Times, serif',
+        color: '#000',
+        lineHeight: data.mourners.length > 15 ? '1.25' : data.mourners.length > 8 ? '1.35' : '1.4',
+        fontSize: data.mourners.length > 20 ? '0.8rem' : data.mourners.length > 15 ? '0.88rem' : data.mourners.length > 8 ? '0.95rem' : '1.02rem',
+      }}
+    />
   );
 }
 
